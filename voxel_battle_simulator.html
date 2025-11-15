@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voxel Battle Simulator</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+            background: #000;
+        }
+        #canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #fff;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 5px;
+            font-size: 14px;
+            min-width: 200px;
+        }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #fff;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 5px;
+            font-size: 12px;
+        }
+        #summary {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            background: rgba(0, 0, 0, 0.9);
+            padding: 30px;
+            border-radius: 10px;
+            font-size: 16px;
+            display: none;
+            text-align: center;
+            border: 2px solid #ffd700;
+        }
+        button {
+            background: #4CAF50;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            text-align: center;
+            font-size: 14px;
+            margin: 5px;
+            cursor: pointer;
+            border-radius: 5px;
+            font-family: 'Courier New', monospace;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        .red { color: #ff4444; }
+        .blue { color: #4444ff; }
+        .gold { color: #ffd700; }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+
+    <div id="ui">
+        <div><strong class="gold">VOXEL BATTLE SIMULATOR</strong></div>
+        <div style="margin-top: 10px;">
+            <span class="red">RED ARMY: <span id="redCount">0</span></span>
+        </div>
+        <div>
+            <span class="blue">BLUE ARMY: <span id="blueCount">0</span></span>
+        </div>
+        <div style="margin-top: 10px;">
+            Battle Time: <span id="battleTime">0</span>s
+        </div>
+        <div id="moraleStatus" style="margin-top: 10px; font-size: 11px;"></div>
+    </div>
+
+    <div id="controls">
+        <div><strong>CONTROLS</strong></div>
+        <div>Left Click + Drag: Rotate</div>
+        <div>Right Click + Drag: Pan</div>
+        <div>Scroll: Zoom</div>
+        <div style="margin-top: 10px;">
+            <button onclick="resetBattle()">RESET BATTLE</button>
+        </div>
+    </div>
+
+    <div id="summary">
+        <h2 class="gold">BATTLE CONCLUDED</h2>
+        <div id="summaryContent"></div>
+        <button onclick="resetBattle()">NEW BATTLE</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // ============= SCENE SETUP =============
+        let scene, camera, renderer, terrain;
+        let redArmy = [], blueArmy = [];
+        let particles = [];
+        let battleStartTime = Date.now();
+        let battleEnded = false;
+        let initialRedCount = 0, initialBlueCount = 0;
+        let redDeaths = 0, blueDeaths = 0;
+
+        const TERRAIN_SIZE = 50;
+        const VOXEL_SIZE = 0.5;
+        const ARMY_SIZE = 30;
+
+        // ============= SIMPLE NOISE FUNCTION =============
+        function noise2D(x, y) {
+            const n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+            return n - Math.floor(n);
+        }
+
+        function smoothNoise(x, y) {
+            const corners = (noise2D(x-1, y-1) + noise2D(x+1, y-1) + noise2D(x-1, y+1) + noise2D(x+1, y+1)) / 16;
+            const sides = (noise2D(x-1, y) + noise2D(x+1, y) + noise2D(x, y-1) + noise2D(x, y+1)) / 8;
+            const center = noise2D(x, y) / 4;
+            return corners + sides + center;
+        }
+
+        function perlinNoise(x, y) {
+            let total = 0;
+            let frequency = 1;
+            let amplitude = 1;
+            let maxValue = 0;
+
+            for (let i = 0; i < 4; i++) {
+                total += smoothNoise(x * frequency * 0.1, y * frequency * 0.1) * amplitude;
+                maxValue += amplitude;
+                amplitude *= 0.5;
+                frequency *= 2;
+            }
+
+            return total / maxValue;
+        }
+
+        // ============= INIT SCENE =============
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB);
+            scene.fog = new THREE.Fog(0x87CEEB, 30, 100);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(30, 25, 30);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(20, 40, 20);
+            dirLight.castShadow = true;
+            dirLight.shadow.camera.left = -30;
+            dirLight.shadow.camera.right = 30;
+            dirLight.shadow.camera.top = 30;
+            dirLight.shadow.camera.bottom = -30;
+            scene.add(dirLight);
+
+            // Create terrain
+            createTerrain();
+
+            // Create armies
+            createArmy('red', -15, redArmy);
+            createArmy('blue', 15, blueArmy);
+
+            initialRedCount = redArmy.length;
+            initialBlueCount = blueArmy.length;
+            updateUI();
+
+            // Add orbit controls
+            setupControls();
+
+            // Start animation
+            animate();
+        }
+
+        // ============= TERRAIN GENERATION =============
+        function createTerrain() {
+            terrain = new THREE.Group();
+            const heightMap = [];
+
+            // Generate height map
+            for (let x = 0; x < TERRAIN_SIZE; x++) {
+                heightMap[x] = [];
+                for (let z = 0; z < TERRAIN_SIZE; z++) {
+                    const height = Math.floor(perlinNoise(x, z) * 5);
+                    heightMap[x][z] = height;
+                }
+            }
+
+            // Create voxels
+            const voxelGeometry = new THREE.BoxGeometry(VOXEL_SIZE, VOXEL_SIZE, VOXEL_SIZE);
+
+            for (let x = 0; x < TERRAIN_SIZE; x++) {
+                for (let z = 0; z < TERRAIN_SIZE; z++) {
+                    const height = heightMap[x][z];
+
+                    for (let y = 0; y <= height; y++) {
+                        const isTop = (y === height);
+                        const color = isTop ?
+                            (y > 2 ? 0x8B7355 : 0x228B22) : // brown for hills, green for grass
+                            0x654321; // dirt
+
+                        const material = new THREE.MeshLambertMaterial({ color });
+                        const voxel = new THREE.Mesh(voxelGeometry, material);
+
+                        voxel.position.set(
+                            (x - TERRAIN_SIZE/2) * VOXEL_SIZE,
+                            y * VOXEL_SIZE,
+                            (z - TERRAIN_SIZE/2) * VOXEL_SIZE
+                        );
+
+                        voxel.castShadow = false;
+                        voxel.receiveShadow = true;
+                        terrain.add(voxel);
+                    }
+
+                    // Add random obstacles
+                    if (Math.random() < 0.05 && height < 2) {
+                        const obstacleHeight = 2 + Math.floor(Math.random() * 3);
+                        for (let y = height + 1; y <= height + obstacleHeight; y++) {
+                            const material = new THREE.MeshLambertMaterial({ color: 0x696969 });
+                            const voxel = new THREE.Mesh(voxelGeometry, material);
+                            voxel.position.set(
+                                (x - TERRAIN_SIZE/2) * VOXEL_SIZE,
+                                y * VOXEL_SIZE,
+                                (z - TERRAIN_SIZE/2) * VOXEL_SIZE
+                            );
+                            voxel.castShadow = true;
+                            voxel.receiveShadow = true;
+                            terrain.add(voxel);
+                        }
+                    }
+                }
+            }
+
+            scene.add(terrain);
+        }
+
+        // ============= SOLDIER CLASS =============
+        class Soldier {
+            constructor(team, position) {
+                this.team = team;
+                this.health = 100;
+                this.maxHealth = 100;
+                this.attackRange = 3;
+                this.visionRange = 10;
+                this.attackDamage = 15;
+                this.attackCooldown = 0;
+                this.attackSpeed = 60; // frames between attacks
+                this.speed = 0.05;
+                this.morale = 100;
+                this.retreating = false;
+
+                this.mesh = this.createMesh(team);
+                this.mesh.position.copy(position);
+                scene.add(this.mesh);
+            }
+
+            createMesh(team) {
+                const group = new THREE.Group();
+                const color = team === 'red' ? 0xff0000 : 0x0000ff;
+                const voxelGeometry = new THREE.BoxGeometry(VOXEL_SIZE, VOXEL_SIZE, VOXEL_SIZE);
+                const material = new THREE.MeshLambertMaterial({ color });
+
+                // Body
+                const body = new THREE.Mesh(voxelGeometry, material);
+                body.position.y = VOXEL_SIZE;
+                body.castShadow = true;
+                group.add(body);
+
+                // Head
+                const head = new THREE.Mesh(voxelGeometry, material);
+                head.position.y = VOXEL_SIZE * 2;
+                head.scale.set(0.8, 0.8, 0.8);
+                head.castShadow = true;
+                group.add(head);
+
+                // Arms
+                const armMaterial = new THREE.MeshLambertMaterial({ color });
+                const leftArm = new THREE.Mesh(
+                    new THREE.BoxGeometry(VOXEL_SIZE * 0.3, VOXEL_SIZE, VOXEL_SIZE * 0.3),
+                    armMaterial
+                );
+                leftArm.position.set(-VOXEL_SIZE * 0.6, VOXEL_SIZE, 0);
+                leftArm.castShadow = true;
+                group.add(leftArm);
+
+                const rightArm = new THREE.Mesh(
+                    new THREE.BoxGeometry(VOXEL_SIZE * 0.3, VOXEL_SIZE, VOXEL_SIZE * 0.3),
+                    armMaterial
+                );
+                rightArm.position.set(VOXEL_SIZE * 0.6, VOXEL_SIZE, 0);
+                rightArm.castShadow = true;
+                group.add(rightArm);
+
+                // Legs
+                const leftLeg = new THREE.Mesh(
+                    new THREE.BoxGeometry(VOXEL_SIZE * 0.4, VOXEL_SIZE, VOXEL_SIZE * 0.4),
+                    armMaterial
+                );
+                leftLeg.position.set(-VOXEL_SIZE * 0.25, 0, 0);
+                leftLeg.castShadow = true;
+                group.add(leftLeg);
+
+                const rightLeg = new THREE.Mesh(
+                    new THREE.BoxGeometry(VOXEL_SIZE * 0.4, VOXEL_SIZE, VOXEL_SIZE * 0.4),
+                    armMaterial
+                );
+                rightLeg.position.set(VOXEL_SIZE * 0.25, 0, 0);
+                rightLeg.castShadow = true;
+                group.add(rightLeg);
+
+                return group;
+            }
+
+            findNearestEnemy(enemies) {
+                let nearest = null;
+                let nearestDist = Infinity;
+
+                for (const enemy of enemies) {
+                    if (enemy.health <= 0) continue;
+
+                    const dist = this.mesh.position.distanceTo(enemy.mesh.position);
+                    if (dist < nearestDist && dist < this.visionRange) {
+                        nearestDist = dist;
+                        nearest = enemy;
+                    }
+                }
+
+                return nearest;
+            }
+
+            update(enemies, allies) {
+                if (this.health <= 0) return;
+
+                // Update morale based on ally casualties
+                const aliveAllies = allies.filter(a => a.health > 0).length;
+                const totalAllies = allies.length;
+                const casualtyRate = 1 - (aliveAllies / totalAllies);
+                this.morale = 100 - (casualtyRate * 150);
+
+                // Check if morale is broken
+                if (this.morale < 20 && !this.retreating) {
+                    this.retreating = true;
+                }
+
+                const target = this.findNearestEnemy(enemies);
+
+                if (this.retreating) {
+                    // Run away from battlefield center
+                    const retreatDir = new THREE.Vector3(
+                        this.mesh.position.x,
+                        0,
+                        this.mesh.position.z
+                    ).normalize();
+
+                    this.mesh.position.x += retreatDir.x * this.speed * 1.5;
+                    this.mesh.position.z += retreatDir.z * this.speed * 1.5;
+
+                    // Simple animation
+                    this.mesh.rotation.y = Math.atan2(retreatDir.x, retreatDir.z);
+                    this.mesh.children[0].rotation.x = Math.sin(Date.now() * 0.01) * 0.2;
+                    return;
+                }
+
+                if (target) {
+                    const dist = this.mesh.position.distanceTo(target.mesh.position);
+
+                    if (dist <= this.attackRange) {
+                        // Attack
+                        this.mesh.lookAt(target.mesh.position);
+
+                        if (this.attackCooldown <= 0) {
+                            this.attack(target);
+                            this.attackCooldown = this.attackSpeed;
+                        }
+                    } else {
+                        // Move towards target
+                        const direction = new THREE.Vector3()
+                            .subVectors(target.mesh.position, this.mesh.position)
+                            .normalize();
+
+                        this.mesh.position.x += direction.x * this.speed;
+                        this.mesh.position.z += direction.z * this.speed;
+
+                        // Face movement direction
+                        this.mesh.rotation.y = Math.atan2(direction.x, direction.z);
+
+                        // Simple walk animation
+                        this.mesh.children[0].rotation.x = Math.sin(Date.now() * 0.01) * 0.1;
+                    }
+                }
+
+                // Update cooldowns
+                if (this.attackCooldown > 0) {
+                    this.attackCooldown--;
+                }
+
+                // Clamp position to battlefield
+                const maxPos = (TERRAIN_SIZE / 2) * VOXEL_SIZE - 1;
+                this.mesh.position.x = Math.max(-maxPos, Math.min(maxPos, this.mesh.position.x));
+                this.mesh.position.z = Math.max(-maxPos, Math.min(maxPos, this.mesh.position.z));
+            }
+
+            attack(target) {
+                target.takeDamage(this.attackDamage);
+
+                // Create hit particle
+                createHitParticle(target.mesh.position.clone());
+
+                // Attack animation
+                const originalY = this.mesh.position.y;
+                this.mesh.position.y += 0.2;
+                setTimeout(() => {
+                    this.mesh.position.y = originalY;
+                }, 100);
+            }
+
+            takeDamage(damage) {
+                this.health -= damage;
+
+                // Flash white when hit
+                this.mesh.children.forEach(child => {
+                    const originalColor = child.material.color.getHex();
+                    child.material.color.setHex(0xffffff);
+                    setTimeout(() => {
+                        child.material.color.setHex(originalColor);
+                    }, 100);
+                });
+
+                if (this.health <= 0) {
+                    this.die();
+                }
+            }
+
+            die() {
+                // Death particle effect
+                createDeathParticles(this.mesh.position.clone(), this.team);
+
+                // Remove from scene
+                scene.remove(this.mesh);
+
+                // Track deaths
+                if (this.team === 'red') {
+                    redDeaths++;
+                } else {
+                    blueDeaths++;
+                }
+            }
+        }
+
+        // ============= ARMY CREATION =============
+        function createArmy(team, xOffset, army) {
+            const rows = 5;
+            const cols = 6;
+            const spacing = 1.5;
+
+            for (let row = 0; row < rows; row++) {
+                for (let col = 0; col < cols; col++) {
+                    const position = new THREE.Vector3(
+                        xOffset + (col - cols/2) * spacing,
+                        2,
+                        (row - rows/2) * spacing
+                    );
+
+                    const soldier = new Soldier(team, position);
+                    army.push(soldier);
+                }
+            }
+        }
+
+        // ============= PARTICLE EFFECTS =============
+        function createHitParticle(position) {
+            const geometry = new THREE.SphereGeometry(0.1, 4, 4);
+            const material = new THREE.MeshBasicMaterial({ color: 0xffff00 });
+            const particle = new THREE.Mesh(geometry, material);
+            particle.position.copy(position);
+            scene.add(particle);
+
+            particles.push({
+                mesh: particle,
+                velocity: new THREE.Vector3(
+                    (Math.random() - 0.5) * 0.2,
+                    Math.random() * 0.3,
+                    (Math.random() - 0.5) * 0.2
+                ),
+                life: 30
+            });
+        }
+
+        function createDeathParticles(position, team) {
+            const color = team === 'red' ? 0xff0000 : 0x0000ff;
+
+            for (let i = 0; i < 10; i++) {
+                const geometry = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+                const material = new THREE.MeshBasicMaterial({ color });
+                const particle = new THREE.Mesh(geometry, material);
+                particle.position.copy(position);
+                scene.add(particle);
+
+                particles.push({
+                    mesh: particle,
+                    velocity: new THREE.Vector3(
+                        (Math.random() - 0.5) * 0.3,
+                        Math.random() * 0.4,
+                        (Math.random() - 0.5) * 0.3
+                    ),
+                    life: 60
+                });
+            }
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const particle = particles[i];
+
+                particle.mesh.position.add(particle.velocity);
+                particle.velocity.y -= 0.01; // gravity
+                particle.life--;
+
+                // Fade out
+                particle.mesh.material.opacity = particle.life / 60;
+                particle.mesh.material.transparent = true;
+
+                if (particle.life <= 0) {
+                    scene.remove(particle.mesh);
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        // ============= CAMERA CONTROLS =============
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        let cameraRotation = { x: 0, y: 0 };
+        let cameraDistance = 50;
+        let cameraTarget = new THREE.Vector3(0, 0, 0);
+        let isPanning = false;
+
+        function setupControls() {
+            const canvas = document.getElementById('canvas');
+
+            canvas.addEventListener('mousedown', (e) => {
+                if (e.button === 0) { // Left click
+                    isDragging = true;
+                    isPanning = false;
+                } else if (e.button === 2) { // Right click
+                    isPanning = true;
+                    isDragging = false;
+                }
+                previousMousePosition = { x: e.clientX, y: e.clientY };
+            });
+
+            canvas.addEventListener('mousemove', (e) => {
+                if (isDragging) {
+                    const deltaX = e.clientX - previousMousePosition.x;
+                    const deltaY = e.clientY - previousMousePosition.y;
+
+                    cameraRotation.y += deltaX * 0.005;
+                    cameraRotation.x += deltaY * 0.005;
+                    cameraRotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, cameraRotation.x));
+
+                    previousMousePosition = { x: e.clientX, y: e.clientY };
+                } else if (isPanning) {
+                    const deltaX = e.clientX - previousMousePosition.x;
+                    const deltaY = e.clientY - previousMousePosition.y;
+
+                    const panSpeed = 0.05;
+                    cameraTarget.x -= deltaX * panSpeed;
+                    cameraTarget.z += deltaY * panSpeed;
+
+                    previousMousePosition = { x: e.clientX, y: e.clientY };
+                }
+            });
+
+            canvas.addEventListener('mouseup', () => {
+                isDragging = false;
+                isPanning = false;
+            });
+
+            canvas.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                cameraDistance += e.deltaY * 0.05;
+                cameraDistance = Math.max(10, Math.min(80, cameraDistance));
+            });
+
+            canvas.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+            });
+        }
+
+        function updateCamera() {
+            const x = cameraTarget.x + cameraDistance * Math.sin(cameraRotation.y) * Math.cos(cameraRotation.x);
+            const y = cameraTarget.y + cameraDistance * Math.sin(cameraRotation.x);
+            const z = cameraTarget.z + cameraDistance * Math.cos(cameraRotation.y) * Math.cos(cameraRotation.x);
+
+            camera.position.set(x, y, z);
+            camera.lookAt(cameraTarget);
+        }
+
+        // ============= UI UPDATE =============
+        function updateUI() {
+            const redAlive = redArmy.filter(s => s.health > 0).length;
+            const blueAlive = blueArmy.filter(s => s.health > 0).length;
+
+            document.getElementById('redCount').textContent = redAlive;
+            document.getElementById('blueCount').textContent = blueAlive;
+
+            const battleTime = Math.floor((Date.now() - battleStartTime) / 1000);
+            document.getElementById('battleTime').textContent = battleTime;
+
+            // Morale status
+            const redMorale = redArmy.reduce((sum, s) => sum + (s.health > 0 ? s.morale : 0), 0) / Math.max(redAlive, 1);
+            const blueMorale = blueArmy.reduce((sum, s) => sum + (s.health > 0 ? s.morale : 0), 0) / Math.max(blueAlive, 1);
+
+            let moraleText = '';
+            if (redMorale < 30) moraleText += '<span class="red">RED MORALE BROKEN!</span><br>';
+            if (blueMorale < 30) moraleText += '<span class="blue">BLUE MORALE BROKEN!</span>';
+            document.getElementById('moraleStatus').innerHTML = moraleText;
+
+            // Check for battle end
+            if (!battleEnded && (redAlive === 0 || blueAlive === 0)) {
+                battleEnded = true;
+                showSummary(redAlive, blueAlive, battleTime);
+            }
+        }
+
+        function showSummary(redAlive, blueAlive, battleTime) {
+            const winner = redAlive > 0 ? 'RED' : 'BLUE';
+            const winnerClass = redAlive > 0 ? 'red' : 'blue';
+
+            const summaryHTML = `
+                <h3 class="${winnerClass}">VICTOR: ${winner} ARMY</h3>
+                <div style="margin: 20px 0; text-align: left;">
+                    <div><strong>Battle Duration:</strong> ${battleTime} seconds</div>
+                    <div style="margin-top: 15px;"><strong class="red">RED ARMY:</strong></div>
+                    <div>• Initial Forces: ${initialRedCount}</div>
+                    <div>• Survivors: ${redAlive}</div>
+                    <div>• Casualties: ${redDeaths}</div>
+                    <div>• Survival Rate: ${((redAlive / initialRedCount) * 100).toFixed(1)}%</div>
+
+                    <div style="margin-top: 15px;"><strong class="blue">BLUE ARMY:</strong></div>
+                    <div>• Initial Forces: ${initialBlueCount}</div>
+                    <div>• Survivors: ${blueAlive}</div>
+                    <div>• Casualties: ${blueDeaths}</div>
+                    <div>• Survival Rate: ${((blueAlive / initialBlueCount) * 100).toFixed(1)}%</div>
+
+                    <div style="margin-top: 15px;"><strong>Total Casualties:</strong> ${redDeaths + blueDeaths}</div>
+                </div>
+            `;
+
+            document.getElementById('summaryContent').innerHTML = summaryHTML;
+            document.getElementById('summary').style.display = 'block';
+        }
+
+        // ============= RESET =============
+        function resetBattle() {
+            // Clear armies
+            redArmy.forEach(s => scene.remove(s.mesh));
+            blueArmy.forEach(s => scene.remove(s.mesh));
+            redArmy = [];
+            blueArmy = [];
+
+            // Clear particles
+            particles.forEach(p => scene.remove(p.mesh));
+            particles = [];
+
+            // Reset stats
+            battleStartTime = Date.now();
+            battleEnded = false;
+            redDeaths = 0;
+            blueDeaths = 0;
+
+            // Hide summary
+            document.getElementById('summary').style.display = 'none';
+
+            // Recreate armies
+            createArmy('red', -15, redArmy);
+            createArmy('blue', 15, blueArmy);
+
+            initialRedCount = redArmy.length;
+            initialBlueCount = blueArmy.length;
+
+            updateUI();
+        }
+
+        // ============= ANIMATION LOOP =============
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Update all soldiers
+            redArmy.forEach(soldier => soldier.update(blueArmy, redArmy));
+            blueArmy.forEach(soldier => soldier.update(redArmy, blueArmy));
+
+            // Update particles
+            updateParticles();
+
+            // Update camera
+            updateCamera();
+
+            // Update UI
+            updateUI();
+
+            // Render
+            renderer.render(scene, camera);
+        }
+
+        // ============= WINDOW RESIZE =============
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ============= START =============
+        init();
+    </script>
+</body>
+</html>
