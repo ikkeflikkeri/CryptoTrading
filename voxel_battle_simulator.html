@@ -263,11 +263,11 @@
                 this.health = 100;
                 this.maxHealth = 100;
                 this.attackRange = 3;
-                this.visionRange = 10;
+                this.visionRange = 15;
                 this.attackDamage = 15;
                 this.attackCooldown = 0;
                 this.attackSpeed = 60; // frames between attacks
-                this.speed = 0.05;
+                this.speed = 0.08;
                 this.morale = 100;
                 this.retreating = false;
 
@@ -409,6 +409,18 @@
                         // Simple walk animation
                         this.mesh.children[0].rotation.x = Math.sin(Date.now() * 0.01) * 0.1;
                     }
+                } else {
+                    // No target in vision - advance toward enemy territory
+                    // Red team (negative x) advances right, Blue team (positive x) advances left
+                    const advanceDirection = this.team === 'red' ? 1 : -1;
+
+                    this.mesh.position.x += advanceDirection * this.speed;
+
+                    // Face movement direction
+                    this.mesh.rotation.y = Math.atan2(advanceDirection, 0);
+
+                    // Simple walk animation
+                    this.mesh.children[0].rotation.x = Math.sin(Date.now() * 0.01) * 0.1;
                 }
 
                 // Update cooldowns
